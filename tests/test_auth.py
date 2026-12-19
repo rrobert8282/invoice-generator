@@ -8,7 +8,7 @@ import pytest
 
 def test_register_new_user(unauthenticated_client):
     response = unauthenticated_client.post(
-        "/auth/register", json={"email": "new@example.com", "password": "supersecure123"}
+        "/auth/register", json={"email": "new@example.com", "password": "supersecure12345"}
     )
     assert response.status_code == 201
     body = response.json()
@@ -19,7 +19,7 @@ def test_register_new_user(unauthenticated_client):
 
 def test_register_duplicate_email_rejected(unauthenticated_client):
     unauthenticated_client.post(
-        "/auth/register", json={"email": "dupe@example.com", "password": "supersecure123"}
+        "/auth/register", json={"email": "dupe@example.com", "password": "supersecure12345"}
     )
     response = unauthenticated_client.post(
         "/auth/register", json={"email": "dupe@example.com", "password": "anotherpassword"}
@@ -36,10 +36,10 @@ def test_register_short_password_rejected(unauthenticated_client):
 
 def test_login_success(unauthenticated_client):
     unauthenticated_client.post(
-        "/auth/register", json={"email": "login@example.com", "password": "supersecure123"}
+        "/auth/register", json={"email": "login@example.com", "password": "supersecure12345"}
     )
     response = unauthenticated_client.post(
-        "/auth/login", data={"username": "login@example.com", "password": "supersecure123"}
+        "/auth/login", data={"username": "login@example.com", "password": "supersecure12345"}
     )
     assert response.status_code == 200
     assert "access_token" in response.json()
@@ -48,7 +48,7 @@ def test_login_success(unauthenticated_client):
 
 def test_login_wrong_password_rejected(unauthenticated_client):
     unauthenticated_client.post(
-        "/auth/register", json={"email": "wrongpw@example.com", "password": "supersecure123"}
+        "/auth/register", json={"email": "wrongpw@example.com", "password": "supersecure12345"}
     )
     response = unauthenticated_client.post(
         "/auth/login", data={"username": "wrongpw@example.com", "password": "nope"}
@@ -147,3 +147,14 @@ def test_app_refuses_to_start_without_a_strong_secret(secret):
     result = subprocess.run([sys.executable, "-c", "import app.main"], env=env, capture_output=True, text=True)
     assert result.returncode != 0
     assert "SECRET_KEY must be set" in result.stderr
+
+
+def test_another_users_line_item_looks_like_a_missing_one(client, second_user_client):
+    c = client.post("/clients", json={"name": "Owned", "email": "owned@example.com"}).json()
+    payload = _invoice_payload(c["id"]) | {"line_items": [{"description": "Work", "quantity": "1", "unit_price": "10"}]}
+    item_id = client.post("/invoices", json=payload).json()["line_items"][0]["id"]
+
+    theirs = second_user_client.delete(f"/line-items/{item_id}")
+    missing = second_user_client.delete("/line-items/missing")
+    assert theirs.status_code == missing.status_code == 404
+    assert theirs.json() == missing.json()

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -36,13 +36,17 @@ def create_client(
 
 @router.get("", response_model=list[schemas.ClientOut])
 def list_clients(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1_000_000),
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return (
         db.query(models.Client)
         .filter(models.Client.user_id == current_user.id)
-        .order_by(models.Client.created_at.desc())
+        .order_by(models.Client.created_at.desc(), models.Client.id)
+        .limit(limit)
+        .offset(offset)
         .all()
     )
 

@@ -39,7 +39,7 @@ while may take 30-60 seconds to respond while it wakes back up.
 - **DB**: PostgreSQL (Neon in production, containerized Postgres for local dev)
 - **PDF**: WeasyPrint (HTML/CSS → PDF) + Jinja2 templates
 - **Migrations**: Alembic
-- **Tests**: pytest, 57 tests covering CRUD, totals math, status transitions,
+- **Tests**: pytest, covering CRUD, totals math, status transitions,
   draft-lock enforcement, filtering, auth/multi-tenant isolation, and PDF
   generation (including extracting real text from generated PDFs to verify
   content, not just checking the file is well-formed)
@@ -64,7 +64,7 @@ docker compose exec api alembic upgrade head
 
 Run the test suite:
 ```bash
-docker compose exec api pytest tests/ -v
+docker compose exec api sh -c "pip install -r requirements-dev.txt && python -m pytest tests/ -v"
 ```
 
 Seed demo data (a demo user, 3 clients, and 4 invoices covering every status):
@@ -96,6 +96,9 @@ curl http://localhost:8000/clients \
   -H "Authorization: Bearer <token>"
 ```
 
+Passwords need 15 to 72 characters. Logins, registrations and PDFs are rate limited
+(`app/rate_limit.py`); past the limit the API answers 429 with a `Retry-After` header.
+
 ## API overview
 
 | Method | Endpoint | Description |
@@ -103,12 +106,12 @@ curl http://localhost:8000/clients \
 | POST | `/auth/register` | Create a user account |
 | POST | `/auth/login` | Log in, returns a JWT access token |
 | POST | `/clients` | Create a client |
-| GET | `/clients` | List clients |
+| GET | `/clients?limit=&offset=` | List clients, newest first (50 by default, 100 at most) |
 | GET | `/clients/{id}` | Get a client |
 | PATCH | `/clients/{id}` | Update a client |
 | DELETE | `/clients/{id}` | Delete a client |
 | POST | `/invoices` | Create an invoice (with nested line items) |
-| GET | `/invoices?client_id=&status=` | List/filter invoices |
+| GET | `/invoices?client_id=&status=&limit=&offset=` | List/filter invoices, newest first (50 by default, 100 at most) |
 | GET | `/invoices/{id}` | Get an invoice |
 | PATCH | `/invoices/{id}` | Update an invoice (draft only) |
 | DELETE | `/invoices/{id}` | Delete an invoice (draft only) |
@@ -122,8 +125,8 @@ curl http://localhost:8000/clients \
 ## Known gaps
 
 - **No email delivery.** PDFs are generated on demand, not sent automatically.
-- **Invoice numbers aren't gap-proof.** They're derived by counting existing
-  invoices per year, so a deleted invoice can leave a gap in the sequence.
+- **Invoice numbers can have gaps.** Each user has their own sequence, restarted
+  every year; a deleted draft's number is not used again.
 - **No password reset flow.** Registration and login only, for now.
 
 ## Future work

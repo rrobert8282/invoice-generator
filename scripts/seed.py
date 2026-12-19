@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.database import SessionLocal, Base, engine
 from app import models
 from app.auth import hash_password
-from app.routers.invoices import recompute_totals, generate_invoice_number
+from app.routers.invoices import next_invoice_number, recompute_totals
 
 DEMO_EMAIL = "demo@example.com"
 DEMO_PASSWORD = "demopassword123"
@@ -52,7 +52,7 @@ def create_invoice(db, user, client, status, due_date, line_items,
     invoice = models.Invoice(
         user_id=user.id,
         client_id=client.id,
-        invoice_number=generate_invoice_number(db),
+        invoice_number=next_invoice_number(user.id, db),
         status=status,
         issue_date=datetime.now(timezone.utc) - timedelta(days=20),
         due_date=due_date,

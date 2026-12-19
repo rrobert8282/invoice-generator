@@ -2,12 +2,14 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy.orm import Session, joinedload
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import case, update
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
 from app.auth import get_current_user
 from app import models, schemas
+from app.rate_limit import limit_pdfs
 from app.services.pdf_service import render_invoice_pdf
 
 router = APIRouter(tags=["invoices"])
@@ -38,8 +40,13 @@ def get_owned_client_or_404(client_id: str, current_user: models.User, db: Sessi
     return client
 
 
-def get_line_item_or_404(line_item_id: str, db: Session) -> models.LineItem:
-    line_item = db.query(models.LineItem).filter(models.LineItem.id == line_item_id).first()
+def get_line_item_or_404(line_item_id: str, current_user: models.User, db: Session) -> models.LineItem:
+    line_item = (
+        db.query(models.LineItem)
+        .join(models.Invoice)
+        .filter(models.LineItem.id == line_item_id, models.Invoice.user_id == current_user.id)
+        .first()
+    )
     if line_item is None:
         raise HTTPException(status_code=404, detail="Line item not found")
     return line_item
@@ -56,9 +63,18 @@ def ensure_draft(invoice: models.Invoice):
         )
 
 
+MAX_AMOUNT = Decimal("99999999.99")  # the largest value the amount columns hold
+
+
+def line_total(quantity: Decimal, unit_price: Decimal) -> Decimal:
+    return (quantity * unit_price).quantize(Decimal("0.01"))
+
+
 def recompute_totals(invoice: models.Invoice):
     subtotal = sum((item.line_total for item in invoice.line_items), Decimal("0"))
     tax_amount = (subtotal * invoice.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
+    if subtotal + tax_amount > MAX_AMOUNT:
+        raise HTTPException(status_code=422, detail=f"Invoice total may not exceed {MAX_AMOUNT}")
     invoice.subtotal = subtotal
     invoice.tax_amount = tax_amount
     invoice.total = subtotal + tax_amount
@@ -84,15 +100,23 @@ def serialize_invoice(invoice: models.Invoice) -> schemas.InvoiceOut:
     return out
 
 
-def generate_invoice_number(db: Session) -> str:
+def next_invoice_number(user_id: str, db: Session) -> str:
+    """Numbers run per user and restart each year. A single UPDATE, so simultaneous
+    requests wait for each other and can never get the same number."""
     year = datetime.now(timezone.utc).year
-    prefix = f"INV-{year}-"
-    count = (
-        db.query(models.Invoice)
-        .filter(models.Invoice.invoice_number.like(f"{prefix}%"))
-        .count()
+    number = db.scalar(
+        update(models.User)
+        .where(models.User.id == user_id)
+        .values(
+            last_invoice_number=case(
+                (models.User.invoice_year == year, models.User.last_invoice_number + 1), else_=1
+            ),
+            invoice_year=year,
+        )
+        .returning(models.User.last_invoice_number)
+        .execution_options(synchronize_session=False)
     )
-    return f"{prefix}{count + 1:04d}"
+    return f"INV-{year}-{number:04d}"
 
 
 # ---- invoice endpoints --------------------------------------------------
@@ -110,7 +134,7 @@ def create_invoice(
 
     invoice = models.Invoice(
         user_id=current_user.id,
-        invoice_number=generate_invoice_number(db),
+        invoice_number=next_invoice_number(current_user.id, db),
         client_id=payload.client_id,
         issue_date=payload.issue_date,
         due_date=payload.due_date,
@@ -119,13 +143,12 @@ def create_invoice(
     )
 
     for item_payload in payload.line_items:
-        line_total = (item_payload.quantity * item_payload.unit_price).quantize(Decimal("0.01"))
         invoice.line_items.append(
             models.LineItem(
                 description=item_payload.description,
                 quantity=item_payload.quantity,
                 unit_price=item_payload.unit_price,
-                line_total=line_total,
+                line_total=line_total(item_payload.quantity, item_payload.unit_price),
             )
         )
 
@@ -137,6 +160,16 @@ def create_invoice(
     return serialize_invoice(invoice)
 
 
+def status_filter(status: str) -> list:
+    """The SQL version of _is_overdue: "overdue" is a view over sent invoices, so "sent" leaves those out."""
+    now = datetime.now(timezone.utc)
+    if status == "overdue":
+        return [models.Invoice.status == models.InvoiceStatus.sent, models.Invoice.due_date < now]
+    if status == "sent":
+        return [models.Invoice.status == models.InvoiceStatus.sent, models.Invoice.due_date >= now]
+    return [models.Invoice.status == models.InvoiceStatus(status)]
+
+
 VALID_STATUS_FILTERS = {"draft", "sent", "paid", "overdue"}
 
 
@@ -144,6 +177,8 @@ VALID_STATUS_FILTERS = {"draft", "sent", "paid", "overdue"}
 def list_invoices(
     client_id: Optional[str] = None,
     status: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1_000_000),
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -155,22 +190,17 @@ def list_invoices(
 
     query = (
         db.query(models.Invoice)
-        .options(joinedload(models.Invoice.line_items))
+        .options(selectinload(models.Invoice.line_items))
         .filter(models.Invoice.user_id == current_user.id)
     )
     if client_id is not None:
         query = query.filter(models.Invoice.client_id == client_id)
 
-    invoices = query.order_by(models.Invoice.created_at.desc()).all()
-    serialized = [serialize_invoice(inv) for inv in invoices]
-
-    # Filtered in Python rather than SQL because "overdue" isn't a stored column --
-    # it's the same computed view used by serialize_invoice elsewhere, so filtering
-    # here stays guaranteed-consistent with what a single GET /invoices/{id} shows.
     if status is not None:
-        serialized = [inv for inv in serialized if inv.status == status]
+        query = query.filter(*status_filter(status))
 
-    return serialized
+    invoices = query.order_by(models.Invoice.created_at.desc(), models.Invoice.id).limit(limit).offset(offset)
+    return [serialize_invoice(invoice) for invoice in invoices]
 
 
 @router.get("/invoices/{invoice_id}", response_model=schemas.InvoiceOut)
@@ -229,13 +259,15 @@ def add_line_item(
     invoice = get_invoice_or_404(invoice_id, current_user, db)
     ensure_draft(invoice)
 
-    line_total = (payload.quantity * payload.unit_price).quantize(Decimal("0.01"))
+    if len(invoice.line_items) >= schemas.MAX_LINE_ITEMS:
+        raise HTTPException(status_code=422, detail=f"An invoice may have at most {schemas.MAX_LINE_ITEMS} line items")
+
     invoice.line_items.append(
         models.LineItem(
             description=payload.description,
             quantity=payload.quantity,
             unit_price=payload.unit_price,
-            line_total=line_total,
+            line_total=line_total(payload.quantity, payload.unit_price),
         )
     )
     recompute_totals(invoice)
@@ -252,14 +284,14 @@ def update_line_item(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    line_item = get_line_item_or_404(line_item_id, db)
+    line_item = get_line_item_or_404(line_item_id, current_user, db)
     invoice = get_invoice_or_404(line_item.invoice_id, current_user, db)
     ensure_draft(invoice)
 
     updates = payload.model_dump(exclude_unset=True)
     for field, value in updates.items():
         setattr(line_item, field, value)
-    line_item.line_total = (line_item.quantity * line_item.unit_price).quantize(Decimal("0.01"))
+    line_item.line_total = line_total(line_item.quantity, line_item.unit_price)
 
     recompute_totals(invoice)
 
@@ -274,7 +306,7 @@ def delete_line_item(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    line_item = get_line_item_or_404(line_item_id, db)
+    line_item = get_line_item_or_404(line_item_id, current_user, db)
     invoice = get_invoice_or_404(line_item.invoice_id, current_user, db)
     ensure_draft(invoice)
 
@@ -337,7 +369,7 @@ def mark_invoice_paid(
 
 # ---- PDF ---------------------------------------------------------------
 
-@router.get("/invoices/{invoice_id}/pdf")
+@router.get("/invoices/{invoice_id}/pdf", dependencies=[Depends(limit_pdfs)])
 def get_invoice_pdf(
     invoice_id: str,
     current_user: models.User = Depends(get_current_user),

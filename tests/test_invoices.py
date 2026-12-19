@@ -5,6 +5,7 @@ from jinja2 import Environment, FileSystemLoader
 from PIL import Image
 from pypdf import PdfReader
 
+from app import models
 from app.services import pdf_service
 
 
@@ -50,6 +51,32 @@ def test_invoice_number_increments(client):
     first = client.post("/invoices", json=invoice_payload(c["id"])).json()
     second = client.post("/invoices", json=invoice_payload(c["id"])).json()
     assert first["invoice_number"] != second["invoice_number"]
+
+
+def test_deleting_a_draft_does_not_block_or_reuse_numbers(client):
+    c = make_client(client)
+    ids = [client.post("/invoices", json=invoice_payload(c["id"])).json()["id"] for _ in range(2)]
+    client.delete(f"/invoices/{ids[0]}")
+    response = client.post("/invoices", json=invoice_payload(c["id"]))
+    assert response.status_code == 201
+    assert response.json()["invoice_number"].endswith("-0003")
+
+
+def test_each_user_has_their_own_numbers(client, second_user_client):
+    numbers = []
+    for user in (client, second_user_client):
+        c = make_client(user)
+        numbers.append(user.post("/invoices", json=invoice_payload(c["id"])).json()["invoice_number"])
+    assert numbers[0] == numbers[1]
+    assert numbers[0].endswith("-0001")
+
+
+def test_numbers_restart_each_year(client, db_session):
+    c = make_client(client)
+    db_session.query(models.User).update({"invoice_year": 2020, "last_invoice_number": 41})
+    db_session.commit()
+    invoice = client.post("/invoices", json=invoice_payload(c["id"])).json()
+    assert invoice["invoice_number"].endswith("-0001")
 
 
 def test_create_invoice_unknown_client_404(client):

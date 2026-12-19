@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, String, Numeric, ForeignKey, DateTime, Enum, Text
+from sqlalchemy import Column, String, Numeric, ForeignKey, DateTime, Enum, Index, Integer, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -24,6 +24,9 @@ class User(Base):
     id = Column(String, primary_key=True, default=gen_uuid)
     email = Column(String, unique=True, nullable=False, index=True)
     hashed_password = Column(String, nullable=False)
+    # The last invoice number given out and its year; see next_invoice_number().
+    invoice_year = Column(Integer, nullable=False, default=0, server_default="0")
+    last_invoice_number = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     clients = relationship("Client", back_populates="owner", cascade="all, delete-orphan")
@@ -33,7 +36,7 @@ class Client(Base):
     __tablename__ = "clients"
 
     id = Column(String, primary_key=True, default=gen_uuid)
-    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
     name = Column(String, nullable=False)
     email = Column(String, nullable=False)
     phone = Column(String, nullable=True)
@@ -46,13 +49,17 @@ class Client(Base):
 
 class Invoice(Base):
     __tablename__ = "invoices"
+    __table_args__ = (
+        UniqueConstraint("user_id", "invoice_number", name="uq_invoices_user_number"),
+        Index("ix_invoices_user_created", "user_id", "created_at"),
+    )
 
     id = Column(String, primary_key=True, default=gen_uuid)
     # Denormalized from client.user_id -- kept directly on Invoice so listing/filtering
     # a user's invoices doesn't require a join through Client on every request.
     user_id = Column(String, ForeignKey("users.id"), nullable=False)
-    invoice_number = Column(String, unique=True, nullable=False)
-    client_id = Column(String, ForeignKey("clients.id"), nullable=False)
+    invoice_number = Column(String, nullable=False)
+    client_id = Column(String, ForeignKey("clients.id"), nullable=False, index=True)
     status = Column(Enum(InvoiceStatus), default=InvoiceStatus.draft, nullable=False)
 
     issue_date = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
@@ -79,7 +86,7 @@ class LineItem(Base):
     __tablename__ = "line_items"
 
     id = Column(String, primary_key=True, default=gen_uuid)
-    invoice_id = Column(String, ForeignKey("invoices.id"), nullable=False)
+    invoice_id = Column(String, ForeignKey("invoices.id"), nullable=False, index=True)
     description = Column(String, nullable=False)
     quantity = Column(Numeric(10, 2), nullable=False)
     unit_price = Column(Numeric(10, 2), nullable=False)

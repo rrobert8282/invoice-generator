@@ -3,7 +3,7 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./test.db")
+DATABASE_URL = os.environ["DATABASE_URL"]  # required: a fallback would write real data to a throwaway file
 
 # SQLite needs this flag for use with FastAPI's threaded test client; Postgres ignores it.
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}

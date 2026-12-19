@@ -2,9 +2,9 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -25,7 +25,13 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode(), hashed_password.encode())
+    password = plain_password.encode()
+    # bcrypt raises on longer input, and no account can have such a password.
+    return len(password) <= 72 and bcrypt.checkpw(password, hashed_password.encode())
+
+
+# Checked when the email is unknown, so a login takes as long as one for a real account.
+UNKNOWN_USER_HASH = hash_password("no account uses this password")
 
 
 def create_access_token(subject: str) -> str:
@@ -41,14 +47,11 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = payload.get("sub")
-        if user_id is None:
-            raise credentials_exception
-    except JWTError:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub"]})
+    except jwt.PyJWTError:
         raise credentials_exception
 
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = db.query(models.User).filter(models.User.id == payload["sub"]).first()
     if user is None:
         raise credentials_exception
     return user

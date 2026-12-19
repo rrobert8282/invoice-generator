@@ -1,6 +1,7 @@
 import os
 
-# Set before importing the app, which refuses to start without it.
+# Set before importing the app, which refuses to start without them.
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["SECRET_KEY"] = "test-only-secret-key-of-32-bytes-or-more"
 
 import pytest
@@ -12,6 +13,12 @@ from fastapi.testclient import TestClient
 from app.database import Base, get_db
 from app.main import app
 from app import models  # noqa: F401 -- registers models on Base.metadata
+from app.rate_limit import limiter
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    limiter.storage.reset()
 
 
 @pytest.fixture
