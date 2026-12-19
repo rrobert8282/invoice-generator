@@ -1,3 +1,8 @@
+import os
+
+# Set before importing the app, which refuses to start without it.
+os.environ["SECRET_KEY"] = "test-only-secret-key-of-32-bytes-or-more"
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker

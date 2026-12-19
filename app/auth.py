@@ -10,10 +10,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models
 
-# In production, SECRET_KEY must be set via the environment (see docker-compose.yml /
-# .env.example). The fallback here only exists so local scripts/tests don't hard-fail
-# if it's unset -- never rely on the fallback outside of dev.
-SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-change-me")
+# No fallback: with a known or guessable key, anyone could forge a login for any user.
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if len(SECRET_KEY.encode()) < 32:
+    raise RuntimeError("SECRET_KEY must be set to at least 32 bytes (generate one: openssl rand -hex 32)")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 

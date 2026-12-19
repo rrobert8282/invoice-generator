@@ -1,4 +1,11 @@
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+
+from jinja2 import Environment, FileSystemLoader
+from PIL import Image
+from pypdf import PdfReader
+
+from app.services import pdf_service
 
 
 def make_client(client, name="Test Client", email="client@example.com"):
@@ -361,9 +368,6 @@ def test_filter_invoices_invalid_status_rejected(client):
 # ---- Phase 5: PDF generation -------------------------------------------
 
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
-    from io import BytesIO
-    from pypdf import PdfReader
-
     reader = PdfReader(BytesIO(pdf_bytes))
     return "".join(page.extract_text() for page in reader.pages)
 
@@ -401,6 +405,55 @@ def test_pdf_contains_actual_invoice_content(client):
     assert "Uniquely Named Consulting Work" in text
     assert invoice["invoice_number"] in text
     assert "999.00" in text
+
+
+def test_pdf_shows_markup_in_invoice_text_as_plain_text(client):
+    # Rendered as HTML, markup in user text would make WeasyPrint fetch
+    # resources (images, stylesheets) from wherever the text points.
+    c = make_client(client, name="<b>Bold Client</b>")
+    invoice = client.post(
+        "/invoices",
+        json=invoice_payload(
+            c["id"],
+            line_items=[{"description": '<img src="http://127.0.0.1:9/x.png">Work', "quantity": "1", "unit_price": "10.00"}],
+        ),
+    ).json()
+
+    text = _extract_pdf_text(client.get(f"/invoices/{invoice['id']}/pdf").content)
+
+    assert "<b>Bold Client</b>" in text
+    assert '<img src="http://127.0.0.1:9/x.png">Work' in text
+
+
+def _pdf_for_client_named(client, name: str) -> PdfReader:
+    c = make_client(client, name=name)
+    invoice = client.post("/invoices", json=invoice_payload(c["id"])).json()
+    response = client.get(f"/invoices/{invoice['id']}/pdf")
+    assert response.status_code == 200
+    return PdfReader(BytesIO(response.content))
+
+
+def test_pdf_never_attaches_server_files(client, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("server secret")
+    pdf = _pdf_for_client_named(client, f'<link rel="attachment" href="{secret.as_uri()}">')
+    assert not pdf.attachments
+
+
+def test_pdf_never_loads_outside_resources(client, monkeypatch, tmp_path):
+    # Autoescape off on purpose: the fetch block must hold on its own.
+    monkeypatch.setattr(pdf_service, "_env", Environment(loader=FileSystemLoader(pdf_service.TEMPLATES_DIR)))
+    picture = tmp_path / "picture.png"
+    Image.new("RGB", (5, 5)).save(picture)
+    pdf = _pdf_for_client_named(client, f'<img src="{picture.as_uri()}">')
+    assert not any(page.images for page in pdf.pages)
+
+
+def test_pdf_shows_status_by_name(client):
+    invoice = draft_invoice_with_item(client)
+    text = _extract_pdf_text(client.get(f"/invoices/{invoice['id']}/pdf").content)
+    assert "DRAFT" in text
+    assert "INVOICESTATUS" not in text
 
 
 def test_pdf_has_download_filename(client):

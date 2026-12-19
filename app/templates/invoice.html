@@ -171,7 +171,7 @@
         <div class="invoice-meta">
             <p class="invoice-title">INVOICE</p>
             <p class="invoice-number">{{ invoice.invoice_number }}</p>
-            <span class="status-badge status-{{ invoice.status }}">{{ invoice.status }}</span>
+            <span class="status-badge status-{{ invoice.status.value }}">{{ invoice.status.value }}</span>
         </div>
     </div>
 

@@ -1,4 +1,9 @@
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
+
+import pytest
 
 
 def test_register_new_user(unauthenticated_client):
@@ -132,3 +137,13 @@ def test_users_cannot_download_each_others_invoice_pdf(client, second_user_clien
 
     response = second_user_client.get(f"/invoices/{invoice['id']}/pdf")
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("secret", [None, "", "dev-secret-change-me"])
+def test_app_refuses_to_start_without_a_strong_secret(secret):
+    env = {k: v for k, v in os.environ.items() if k != "SECRET_KEY"}
+    if secret is not None:
+        env["SECRET_KEY"] = secret
+    result = subprocess.run([sys.executable, "-c", "import app.main"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "SECRET_KEY must be set" in result.stderr

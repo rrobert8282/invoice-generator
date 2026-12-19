@@ -5,7 +5,7 @@ services:
       - "8000:8000"
     environment:
       - DATABASE_URL=postgresql://invoice_user:invoice_pass@db:5432/invoice_db
-      - SECRET_KEY=${SECRET_KEY:-dev-secret-change-me}
+      - SECRET_KEY=${SECRET_KEY:-local-development-only-not-for-production}
     volumes:
       - .:/app  # mounts your local code into the container so edits show up live
     depends_on:

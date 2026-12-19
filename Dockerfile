@@ -22,6 +22,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+RUN useradd --create-home app
+USER app
+
 EXPOSE 8000
 
 # Migrations run before the server starts, by default, on every boot -- this is
