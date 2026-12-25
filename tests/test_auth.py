@@ -1,9 +1,12 @@
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+import jwt
 import pytest
+
+from app.auth import ALGORITHM, SECRET_KEY
 
 
 def test_register_new_user(unauthenticated_client):
@@ -72,6 +75,33 @@ def test_protected_route_rejects_garbage_token(unauthenticated_client):
     unauthenticated_client.headers.update({"Authorization": "Bearer not-a-real-token"})
     response = unauthenticated_client.get("/clients")
     assert response.status_code == 401
+
+
+def _user_id(client) -> str:
+    token = client.headers["Authorization"].removeprefix("Bearer ")
+    return jwt.decode(token, options={"verify_signature": False})["sub"]
+
+
+@pytest.mark.parametrize(
+    "claims, key",
+    [
+        ({}, SECRET_KEY),  # never expires
+        ({"exp": datetime.now(timezone.utc) - timedelta(minutes=1)}, SECRET_KEY),  # expired
+        ({"exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, "another-key-that-is-32-bytes-long"),
+    ],
+    ids=["no-exp", "expired", "wrong-key"],
+)
+def test_tokens_for_a_real_user_are_refused_unless_signed_and_expiring(client, unauthenticated_client, claims, key):
+    token = jwt.encode({"sub": _user_id(client), **claims}, key, algorithm=ALGORITHM)
+    unauthenticated_client.headers.update({"Authorization": f"Bearer {token}"})
+    assert unauthenticated_client.get("/clients").status_code == 401
+
+
+def test_a_token_without_a_subject_is_refused(unauthenticated_client):
+    expires = datetime.now(timezone.utc) + timedelta(minutes=5)
+    token = jwt.encode({"exp": expires}, SECRET_KEY, algorithm=ALGORITHM)
+    unauthenticated_client.headers.update({"Authorization": f"Bearer {token}"})
+    assert unauthenticated_client.get("/clients").status_code == 401
 
 
 # ---- cross-user data isolation ---------------------------------------------
