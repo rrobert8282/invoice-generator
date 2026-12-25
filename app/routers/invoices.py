@@ -1,16 +1,15 @@
 from datetime import datetime, timezone
-from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import case, update
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
 from app.auth import get_current_user
 from app import models, schemas
 from app.rate_limit import limit_pdfs
-from app.services.pdf_service import render_invoice_pdf
+from app.services.invoice_service import issue, line_total, new_line_item, next_invoice_number, recompute_totals
+from app.services.pdf_service import pdf_response
 
 router = APIRouter(tags=["invoices"])
 
@@ -63,23 +62,6 @@ def ensure_draft(invoice: models.Invoice):
         )
 
 
-MAX_AMOUNT = Decimal("99999999.99")  # the largest value the amount columns hold
-
-
-def line_total(quantity: Decimal, unit_price: Decimal) -> Decimal:
-    return (quantity * unit_price).quantize(Decimal("0.01"))
-
-
-def recompute_totals(invoice: models.Invoice):
-    subtotal = sum((item.line_total for item in invoice.line_items), Decimal("0"))
-    tax_amount = (subtotal * invoice.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
-    if subtotal + tax_amount > MAX_AMOUNT:
-        raise HTTPException(status_code=422, detail=f"Invoice total may not exceed {MAX_AMOUNT}")
-    invoice.subtotal = subtotal
-    invoice.tax_amount = tax_amount
-    invoice.total = subtotal + tax_amount
-
-
 def _is_overdue(invoice: models.Invoice) -> bool:
     """'Overdue' is deliberately not a stored status (see architecture notes) --
     it's a sent invoice whose due date has passed, computed at read time so it's
@@ -98,25 +80,6 @@ def serialize_invoice(invoice: models.Invoice) -> schemas.InvoiceOut:
     if _is_overdue(invoice):
         out.status = "overdue"
     return out
-
-
-def next_invoice_number(user_id: str, db: Session) -> str:
-    """Numbers run per user and restart each year. A single UPDATE, so simultaneous
-    requests wait for each other and can never get the same number."""
-    year = datetime.now(timezone.utc).year
-    number = db.scalar(
-        update(models.User)
-        .where(models.User.id == user_id)
-        .values(
-            last_invoice_number=case(
-                (models.User.invoice_year == year, models.User.last_invoice_number + 1), else_=1
-            ),
-            invoice_year=year,
-        )
-        .returning(models.User.last_invoice_number)
-        .execution_options(synchronize_session=False)
-    )
-    return f"INV-{year}-{number:04d}"
 
 
 # ---- invoice endpoints --------------------------------------------------
@@ -139,19 +102,10 @@ def create_invoice(
         issue_date=payload.issue_date,
         due_date=payload.due_date,
         tax_rate=payload.tax_rate,
+        prices_include_tax=payload.prices_include_tax,
         notes=payload.notes,
+        line_items=[new_line_item(item) for item in payload.line_items],
     )
-
-    for item_payload in payload.line_items:
-        invoice.line_items.append(
-            models.LineItem(
-                description=item_payload.description,
-                quantity=item_payload.quantity,
-                unit_price=item_payload.unit_price,
-                line_total=line_total(item_payload.quantity, item_payload.unit_price),
-            )
-        )
-
     recompute_totals(invoice)
 
     db.add(invoice)
@@ -170,7 +124,7 @@ def status_filter(status: str) -> list:
     return [models.Invoice.status == models.InvoiceStatus(status)]
 
 
-VALID_STATUS_FILTERS = {"draft", "sent", "paid", "overdue"}
+VALID_STATUS_FILTERS = {"draft", "sent", "paid", "overdue", "cancelled", "refunded"}
 
 
 @router.get("/invoices", response_model=list[schemas.InvoiceOut])
@@ -190,7 +144,7 @@ def list_invoices(
 
     query = (
         db.query(models.Invoice)
-        .options(selectinload(models.Invoice.line_items))
+        .options(selectinload(models.Invoice.line_items), selectinload(models.Invoice.client))
         .filter(models.Invoice.user_id == current_user.id)
     )
     if client_id is not None:
@@ -227,7 +181,7 @@ def update_invoice(
     for field, value in updates.items():
         setattr(invoice, field, value)
 
-    if "tax_rate" in updates:
+    if "tax_rate" in updates or "prices_include_tax" in updates:
         recompute_totals(invoice)
 
     db.commit()
@@ -262,14 +216,7 @@ def add_line_item(
     if len(invoice.line_items) >= schemas.MAX_LINE_ITEMS:
         raise HTTPException(status_code=422, detail=f"An invoice may have at most {schemas.MAX_LINE_ITEMS} line items")
 
-    invoice.line_items.append(
-        models.LineItem(
-            description=payload.description,
-            quantity=payload.quantity,
-            unit_price=payload.unit_price,
-            line_total=line_total(payload.quantity, payload.unit_price),
-        )
-    )
+    invoice.line_items.append(new_line_item(payload))
     recompute_totals(invoice)
 
     db.commit()
@@ -338,7 +285,7 @@ def send_invoice(
         raise HTTPException(status_code=400, detail="Cannot send an invoice with no line items")
 
     invoice.status = models.InvoiceStatus.sent
-    invoice.sent_at = datetime.now(timezone.utc)
+    issue(invoice, invoice.buyer)
     db.commit()
     db.refresh(invoice)
     return serialize_invoice(invoice)
@@ -367,6 +314,30 @@ def mark_invoice_paid(
     return serialize_invoice(invoice)
 
 
+@router.post("/invoices/{invoice_id}/cancel", response_model=schemas.InvoiceOut)
+def cancel_invoice(
+    invoice_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """An issued invoice is never deleted: whoever holds it can see that it no longer counts."""
+    invoice = get_invoice_or_404(invoice_id, current_user, db)
+    if invoice.order_reference is not None:
+        raise HTTPException(status_code=400, detail="This receipt follows its order: cancel or refund it in the store")
+
+    after = {
+        models.InvoiceStatus.sent: models.InvoiceStatus.cancelled,
+        models.InvoiceStatus.paid: models.InvoiceStatus.refunded,
+    }
+    if invoice.status not in after:
+        raise HTTPException(status_code=400, detail=f"Cannot cancel an invoice that is {invoice.status.value}")
+
+    invoice.status = after[invoice.status]
+    db.commit()
+    db.refresh(invoice)
+    return serialize_invoice(invoice)
+
+
 # ---- PDF ---------------------------------------------------------------
 
 @router.get("/invoices/{invoice_id}/pdf", dependencies=[Depends(limit_pdfs)])
@@ -376,10 +347,4 @@ def get_invoice_pdf(
     db: Session = Depends(get_db),
 ):
     invoice = get_invoice_or_404(invoice_id, current_user, db)
-    pdf_bytes = render_invoice_pdf(invoice, invoice.client)
-    filename = f"invoice-{invoice.invoice_number}.pdf"
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    return pdf_response(invoice)

@@ -3,7 +3,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app import models, schemas
+from app import config, models, schemas
 from app.auth import UNKNOWN_USER_HASH, create_access_token, hash_password, verify_password
 from app.rate_limit import check_failed_logins, limit_logins, limit_registrations, record_failed_login
 
@@ -17,6 +17,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     dependencies=[Depends(limit_registrations)],
 )
 def register(payload: schemas.UserCreate, db: Session = Depends(get_db)):
+    if not config.PUBLIC_DEMO:
+        raise HTTPException(status_code=403, detail="Registration is closed")
     existing = db.query(models.User).filter(models.User.email == payload.email).first()
     if existing is not None:
         raise HTTPException(status_code=400, detail="Email already registered")

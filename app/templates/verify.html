@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ text.check_title }} · {{ config.BUSINESS_NAME }}</title>
+<style>
+    :root { --ink: #111827; --muted: #4b5563; --line: #d1d5db; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 2rem 1.25rem; font: 1.0625rem/1.5 system-ui, sans-serif; color: var(--ink); background: #fff; }
+    main { max-width: 26rem; margin: 0 auto; }
+    .business { margin: 0 0 2rem; color: var(--muted); }
+    h1 { margin: 0; font-size: 1.75rem; line-height: 1.2; }
+    .outcome { padding-left: 1rem; border-left: 6px solid; }
+    .outcome p { margin: .5rem 0 0; }
+    .valid { border-color: #15803d; }
+    .unpaid, .collected { border-color: #b45309; }
+    .void, .unknown { border-color: #b91c1c; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: .5rem 1rem; margin: 2rem 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; text-align: right; font-weight: 600; }
+    form { margin-top: 1.5rem; }
+    label { display: block; margin-bottom: .25rem; }
+    input, .button { width: 100%; min-height: 3rem; padding: .5rem .75rem; border-radius: 6px; font: inherit; }
+    input { border: 1px solid #6b7280; text-transform: uppercase; }
+    .button { display: grid; place-items: center; margin-top: .75rem; border: 0; background: var(--ink); color: #fff; text-align: center; text-decoration: none; cursor: pointer; }
+    .another { display: inline-block; padding: .75rem 0; color: var(--ink); }
+    :focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+    <p class="business">{{ config.BUSINESS_NAME }}</p>
+
+    {% if outcome %}
+    {% set title, explanation = text.outcome[outcome] %}
+    <div class="outcome {{ outcome }}">
+        <h1>{{ title }}</h1>
+        <p>{{ explanation }}</p>
+    </div>
+    {% else %}
+    <h1>{{ text.check_title }}</h1>
+    {% endif %}
+
+    {% if invoice %}
+    <dl>
+        <dt>{{ text.number }}</dt><dd>{{ invoice.invoice_number }}</dd>
+        {% if invoice.order_reference %}<dt>{{ text.order }}</dt><dd>{{ invoice.order_reference }}</dd>{% endif %}
+        <dt>{{ text.date }}</dt><dd>{{ invoice.issue_date | day }}</dd>
+        <dt>{{ text.total }}</dt><dd>{{ invoice.total | money }}</dd>
+    </dl>
+    {% if order_link %}<a class="button" href="{{ order_link }}">{{ text.open_order }}</a>{% endif %}
+    <a class="another" href="/v">{{ text.check_another }}</a>
+    {% else %}
+    <form action="/v">
+        <label for="code">{{ text.check_code }}</label>
+        <input id="code" name="code" required maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="how">
+        <p id="how">{{ text.check_how }}</p>
+        <button class="button">{{ text.check_button }}</button>
+    </form>
+    {% endif %}
+</main>
+</body>
+</html>

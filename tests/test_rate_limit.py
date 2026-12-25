@@ -45,7 +45,7 @@ def test_registrations_are_limited_per_address(unauthenticated_client):
 
 
 def test_pdfs_are_limited_per_user(client, monkeypatch):
-    monkeypatch.setattr("app.routers.invoices.render_invoice_pdf", lambda invoice, client: b"%PDF-")
+    monkeypatch.setattr("app.services.pdf_service.render_invoice_pdf", lambda invoice: b"%PDF-")
     url = f"/invoices/{draft_invoice_with_item(client)['id']}/pdf"
     statuses = [client.get(url).status_code for _ in range(PDFS_PER_USER.amount + 1)]
     assert statuses == [200] * PDFS_PER_USER.amount + [429]

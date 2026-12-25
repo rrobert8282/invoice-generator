@@ -6,6 +6,9 @@ services:
     environment:
       - DATABASE_URL=postgresql://invoice_user:invoice_pass@db:5432/invoice_db
       - SECRET_KEY=${SECRET_KEY:-local-development-only-not-for-production}
+      - BUSINESS_NAME=${BUSINESS_NAME:-Example Business}
+      - PUBLIC_URL=http://localhost:8000
+      - PUBLIC_DEMO=true  # registration and /docs open: it is only your machine
     volumes:
       - .:/app  # mounts your local code into the container so edits show up live
     depends_on:

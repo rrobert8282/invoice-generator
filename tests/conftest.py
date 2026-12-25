@@ -3,6 +3,11 @@ import os
 # Set before importing the app, which refuses to start without them.
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["SECRET_KEY"] = "test-only-secret-key-of-32-bytes-or-more"
+os.environ["BUSINESS_NAME"] = "Test Business"
+os.environ["PUBLIC_URL"] = "https://receipts.example.com"
+os.environ["STORE_URL"] = "https://store.example.com"
+os.environ["CLIENT_IP_HEADER"] = "CF-Connecting-IP"
+os.environ["PUBLIC_DEMO"] = "true"
 
 import pytest
 from sqlalchemy import create_engine
