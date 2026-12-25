@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
-from jinja2 import Environment, FileSystemLoader
 from PIL import Image
 from pypdf import PdfReader
 
@@ -469,7 +468,9 @@ def test_pdf_never_attaches_server_files(client, tmp_path):
 
 def test_pdf_never_loads_outside_resources(client, monkeypatch, tmp_path):
     # Autoescape off on purpose: the fetch block must hold on its own.
-    monkeypatch.setattr(pdf_service, "_env", Environment(loader=FileSystemLoader(pdf_service.TEMPLATES_DIR)))
+    unescaped = pdf_service.make_environment()
+    unescaped.autoescape = False
+    monkeypatch.setattr(pdf_service, "_env", unescaped)
     picture = tmp_path / "picture.png"
     Image.new("RGB", (5, 5)).save(picture)
     pdf = _pdf_for_client_named(client, f'<img src="{picture.as_uri()}">')

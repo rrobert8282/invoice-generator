@@ -1,10 +1,11 @@
+import hashlib
 import os
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import APIKeyHeader, OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -18,6 +19,7 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 def hash_password(password: str) -> str:
@@ -54,4 +56,17 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user = db.query(models.User).filter(models.User.id == payload["sub"]).first()
     if user is None:
         raise credentials_exception
+    return user
+
+
+def hash_api_key(key: str) -> str:
+    # Unlike a password, a key is long and random, so a fast hash is enough.
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def get_store_account(key: str | None = Depends(api_key_header), db: Session = Depends(get_db)) -> models.User:
+    """The account a store's key belongs to. The key only opens /orders, never the rest."""
+    user = db.query(models.User).filter(models.User.api_key_hash == hash_api_key(key)).first() if key else None
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing API key")
     return user

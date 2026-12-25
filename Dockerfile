@@ -27,10 +27,7 @@ USER app
 
 EXPOSE 8000
 
-# Migrations run before the server starts, by default, on every boot -- this is
-# what makes the image itself correct on any platform (Render, another host,
-# your own machine) without needing a platform-specific start command override.
-# docker-compose.yml overrides this locally for --reload during dev, but this
-# is what Render (which only reads the Dockerfile, not docker-compose.yml) will
-# actually run.
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+# Migrations run before the server starts, which suits a host that keeps one copy running (Render,
+# your own machine). Where copies start and stop all day (Vercel), set MIGRATE_ON_START=false and
+# run them once for each deploy: see "Deploying on Vercel" in the README.
+CMD ["sh", "-c", "[ \"$MIGRATE_ON_START\" = false ] || alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -83,5 +83,9 @@ def delete_client(
     db: Session = Depends(get_db),
 ):
     client = get_client_or_404(client_id, current_user, db)
+    issued = models.Invoice.verification_code.is_not(None)
+    if db.query(models.Invoice.id).filter(models.Invoice.client_id == client.id, issued).first():
+        # Deleting a client deletes their invoices, and someone may hold these.
+        raise HTTPException(status_code=409, detail="This client has issued invoices, which are kept")
     db.delete(client)
     db.commit()

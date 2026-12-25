@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
@@ -92,6 +92,7 @@ class InvoiceCreate(BaseModel):
     issue_date: datetime
     due_date: datetime
     tax_rate: Percent = Decimal("0")
+    prices_include_tax: bool = False
     notes: Optional[LongText] = None
     line_items: List[LineItemCreate] = Field(default_factory=list, max_length=MAX_LINE_ITEMS)
 
@@ -102,7 +103,36 @@ class InvoiceUpdate(BaseModel):
     issue_date: datetime = None
     due_date: datetime = None
     tax_rate: Percent = None
+    prices_include_tax: bool = None
     notes: Optional[LongText] = None
+
+
+class Buyer(BaseModel):
+    name: ShortText
+    email: ShortText  # as the store took it: it is only printed, and a sale is not refused for it
+    phone: Optional[Phone] = None
+    address: Optional[LongText] = None
+
+
+class BuyerOut(BaseModel):
+    name: str
+    email: str
+    phone: Optional[str] = None
+    address: Optional[str] = None
+
+
+class OrderIn(BaseModel):
+    """A sale in a store, already paid, with the state it is in now. Prices include taxes."""
+    status: Literal["paid", "collected", "refunded"]
+    issue_date: datetime
+    buyer: Optional[Buyer] = None  # unknown when it was agreed in a chat
+    line_items: List[LineItemCreate] = Field(min_length=1, max_length=MAX_LINE_ITEMS)
+    total: Money  # what was charged: refused unless the lines add up to it
+
+
+class OrderOut(BaseModel):
+    invoice_number: str
+    status: str
 
 
 class InvoiceOut(BaseModel):
@@ -110,13 +140,18 @@ class InvoiceOut(BaseModel):
 
     id: str
     invoice_number: str
-    client_id: str
+    client_id: Optional[str] = None
+    order_reference: Optional[str] = None
+    buyer: Optional[BuyerOut] = None
+    verification_code: Optional[str] = None
     status: str
     issue_date: datetime
     due_date: datetime
     sent_at: Optional[datetime] = None
     paid_at: Optional[datetime] = None
+    collected_at: Optional[datetime] = None
     tax_rate: Decimal
+    prices_include_tax: bool
     notes: Optional[str] = None
     subtotal: Decimal
     tax_amount: Decimal

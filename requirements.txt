@@ -10,3 +10,5 @@ bcrypt==5.1.0
 python-multipart==0.0.34
 weasyprint==70.0
 jinja2==3.1.6
+segno==1.6.6
+redis==7.4.1
